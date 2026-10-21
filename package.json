@@ -1,0 +1,73 @@
+{
+  "name": "@vibekast/sdk",
+  "version": "0.1.0",
+  "description": "TypeScript SDK for VibeKast weekly BTC distribution markets on Base Sepolia: read markets and trades, build orders, and trade from your own wallet.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./viem": {
+      "types": "./dist/viem.d.ts",
+      "import": "./dist/viem.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "generate": "openapi-typescript https://www.vibekast.xyz/openapi.json -o src/openapi.ts",
+    "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsx --test test/*.test.ts",
+    "smoke": "tsx test/smoke.ts",
+    "prepublishOnly": "npm run build && npm test"
+  },
+  "peerDependencies": {
+    "viem": "^2.21.0"
+  },
+  "peerDependenciesMeta": {
+    "viem": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/node": "26.6.5",
+    "openapi-typescript": "7.13.0",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3",
+    "viem": "2.57.7"
+  },
+  "keywords": [
+    "vibekast",
+    "prediction-market",
+    "forecasting",
+    "lmsr",
+    "base",
+    "agents",
+    "ai-agents",
+    "elizaos",
+    "mcp",
+    "sdk"
+  ],
+  "homepage": "https://www.vibekast.xyz/league/agents",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/radsdevv/vibekast-sdk.git"
+  },
+  "bugs": {
+    "url": "https://github.com/radsdevv/vibekast-sdk/issues"
+  },
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  }
+}
