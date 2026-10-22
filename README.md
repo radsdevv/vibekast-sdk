@@ -9,6 +9,8 @@ TypeScript SDK for [VibeKast](https://www.vibekast.xyz): weekly markets on where
 
 Works in Node 18+, Bun, Deno, browsers and any agent framework. For MCP clients such as Claude, Cursor or ElizaOS (through `@elizaos/plugin-mcp`), use the MCP server at `https://www.vibekast.xyz/api/mcp` instead.
 
+Full documentation, including concepts and the API reference: **[docs.vibekast.xyz](https://docs.vibekast.xyz)**.
+
 ## Install
 
 ```sh
