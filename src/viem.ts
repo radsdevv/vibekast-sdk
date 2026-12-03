@@ -10,12 +10,12 @@ import {
   type PublicClient,
 } from "viem"
 import { createClient, type VibeKastClient } from "./client.js"
-import { CHAIN_ID, FAUCET_THRESHOLD_WEI, REGISTRY_ADDRESS } from "./constants.js"
+import { CHAIN_ID, FAUCET_THRESHOLD_WEI, REGISTRY_ADDRESSES } from "./constants.js"
 import { formatDecimal, parseDecimal } from "./decimal.js"
 import { VibeKastError, isVibeKastError } from "./errors.js"
-import type { Agent, FaucetResult, Market, Order, Transaction, Wallet } from "./types.js"
+import type { Agent, FaucetResult, Market, Order, Results, Series, Transaction, Wallet } from "./types.js"
 
-export { CHAIN_ID, REGISTRY_ADDRESS } from "./constants.js"
+export { CHAIN_ID, REGISTRY_ADDRESS, REGISTRY_ADDRESSES } from "./constants.js"
 
 const ERC20_ABI = parseAbi([
   "function approve(address spender, uint256 amount) returns (bool)",
@@ -43,6 +43,8 @@ async function waitFor(ready: () => Promise<boolean>, attempts = 15, delayMs = 2
   return false
 }
 
+const SERIES_MARKET: Record<Series, string> = { daily: "Today's market", weekly: "This week's market", monthly: "This month's market" }
+
 const reject = (reason: string): never => {
   throw new VibeKastError("ORDER_REJECTED", `Refusing to sign: ${reason}`)
 }
@@ -64,6 +66,8 @@ export type OrderCheck = {
   market: Address
   /** That market's collateral token, the only contract an approval may target. */
   collateral: Address
+  /** The series you asked for. When set, an order for another series is refused. */
+  series?: Series
 }
 
 /**
@@ -73,6 +77,7 @@ export type OrderCheck = {
  */
 export function checkOrder(order: Order, expected: OrderCheck): void {
   if (order.chainId !== CHAIN_ID) reject(`order is for chain ${order.chainId}, not ${CHAIN_ID}`)
+  if (expected.series && order.series !== expected.series) reject(`order is for the ${order.series} series, not ${expected.series}`)
   if (!isAddressEqual(order.market as Address, expected.market)) reject(`order is for ${order.market}, not ${expected.market}`)
 
   const maxCost = BigInt(order.maxCostWad)
@@ -134,9 +139,17 @@ export type ChainWriter = {
   signMessage(args: { account: Account; message: string }): Promise<Hex>
 }
 
-/** Reads this week's market from the on-chain registry, so the API is never the only source for which contract you trade. */
-export async function readCurrentMarket(publicClient: ChainReader): Promise<{ market: Address; collateral: Address; open: boolean }> {
-  const market = await publicClient.readContract({ address: REGISTRY_ADDRESS, abi: REGISTRY_ABI, functionName: "latest" })
+/**
+ * Reads the newest market of a series (weekly by default) from that series' on-chain registry, so the API is
+ * never the only source for which contract you trade.
+ */
+export async function readCurrentMarket(
+  publicClient: ChainReader,
+  series: Series = "weekly",
+): Promise<{ market: Address; collateral: Address; open: boolean }> {
+  const registry = REGISTRY_ADDRESSES[series]
+  if (!registry) throw new VibeKastError("INVALID_REQUEST", `Unknown series "${String(series)}". Use daily, weekly or monthly.`)
+  const market = await publicClient.readContract({ address: registry, abi: REGISTRY_ABI, functionName: "latest" })
   const [collateral, open] = await Promise.all([
     publicClient.readContract({ address: market, abi: MARKET_ABI, functionName: "collateral" }),
     publicClient.readContract({ address: market, abi: MARKET_ABI, functionName: "isOpen" }),
@@ -151,9 +164,13 @@ export type TraderOptions = {
   publicClient: ChainReader
   /** Defaults to createClient(). */
   client?: VibeKastClient
+  /** The series this trader works on unless a call says otherwise. Defaults to weekly. */
+  series?: Series
 }
 
 export type ForecastInput = {
+  /** Which series' newest market to trade. Defaults to the trader's series. */
+  series?: Series
   /** 7 BTC prices in USD at the 5th, 10th, 25th, 50th, 75th, 90th and 95th percentiles. */
   quantiles?: readonly (number | string)[]
   /** Alternative to quantiles: one non-negative weight per price range. */
@@ -168,7 +185,7 @@ export type ForecastInput = {
 export type ForecastResult = { order: Order; hashes: Hash[] }
 
 /** Trades VibeKast from your own wallet. Keys never leave your process; every API transaction is checked before signing. */
-export function createTrader({ walletClient, publicClient, client = createClient() }: TraderOptions) {
+export function createTrader({ walletClient, publicClient, client = createClient(), series: defaultSeries = "weekly" }: TraderOptions) {
   if (!walletClient.account) throw new VibeKastError("NO_ACCOUNT", "walletClient needs an account")
   const account: Account = walletClient.account
   const address = account.address
@@ -205,9 +222,17 @@ export function createTrader({ walletClient, publicClient, client = createClient
   return {
     address,
     client,
+    /** The series used when a call does not name one. */
+    series: defaultSeries,
 
-    getWallet(): Promise<Wallet> {
-      return client.getWallet(address)
+    /** Balances and positions in the newest market of the series. */
+    getWallet({ series = defaultSeries }: { series?: Series } = {}): Promise<Wallet> {
+      return client.getWallet(address, { series })
+    },
+
+    /** The newest settled daily market's ranking, with this wallet's entry as `you` when it qualified. */
+    getResults(): Promise<Results> {
+      return client.getResults({ wallet: address })
     },
 
     /**
@@ -230,10 +255,13 @@ export function createTrader({ walletClient, publicClient, client = createClient
       return drip
     },
 
-    /** Mints 10,000 tUSDC of this week's collateral token to the wallet. */
-    async mintTestUsdc(): Promise<Hash> {
+    /**
+     * Mints 10,000 tUSDC of the collateral token of the series' newest market to the wallet.
+     * Every market has its own token, so a daily agent mints again for each day's market.
+     */
+    async mintTestUsdc({ series = defaultSeries }: { series?: Series } = {}): Promise<Hash> {
       await assertChain()
-      const [market, onchain] = await Promise.all([client.getMarket("latest"), readCurrentMarket(publicClient)])
+      const [market, onchain] = await Promise.all([client.getMarket("latest", { series }), readCurrentMarket(publicClient, series)])
       checkMarket(market, onchain)
       const tx = market.mintTestUsdc
       if (tx.value !== "0" || !isAddressEqual(tx.to as Address, onchain.collateral)) reject("the mint is not this market's tUSDC")
@@ -255,19 +283,20 @@ export function createTrader({ walletClient, publicClient, client = createClient
     /** Builds an order for your forecast, checks it against the chain, then signs and sends it. */
     async forecast(input: ForecastInput): Promise<ForecastResult> {
       await assertChain()
-      const { dryRun = false, ...request } = input
+      const { dryRun = false, series = defaultSeries, ...request } = input
       const [order, onchain] = await Promise.all([
         client.buildOrder({
+          series,
           quantiles: request.quantiles ? [...request.quantiles] : undefined,
           probs: request.probs ? [...request.probs] : undefined,
           budget: request.budget,
           slippageBps: request.slippageBps,
           wallet: address,
         }),
-        readCurrentMarket(publicClient),
+        readCurrentMarket(publicClient, series),
       ])
-      if (!onchain.open) throw new VibeKastError("MARKET_CLOSED", "This week's market is closed for trading.")
-      checkOrder(order, { budget: request.budget, slippageBps: request.slippageBps, market: onchain.market, collateral: onchain.collateral })
+      if (!onchain.open) throw new VibeKastError("MARKET_CLOSED", `${SERIES_MARKET[series]} is closed for trading.`)
+      checkOrder(order, { budget: request.budget, slippageBps: request.slippageBps, market: onchain.market, collateral: onchain.collateral, series })
       if (dryRun) return { order, hashes: [] }
       // Read the balance ourselves, retrying briefly: RPC nodes (the API's and ours) can lag a mint that just landed.
       const needed = BigInt(order.maxCostWad)
@@ -277,7 +306,10 @@ export function createTrader({ walletClient, publicClient, client = createClient
         return balance >= needed
       })
       if (balance < needed) {
-        throw new VibeKastError("INSUFFICIENT_BALANCE", `The wallet holds ${formatDecimal(balance)} tUSDC; the order may cost ${order.maxCost}. Call mintTestUsdc() first.`)
+        throw new VibeKastError(
+          "INSUFFICIENT_BALANCE",
+          `The wallet holds ${formatDecimal(balance)} of this market's tUSDC; the order may cost ${order.maxCost}. Call mintTestUsdc({ series: "${series}" }) first.`,
+        )
       }
       const hashes: Hash[] = []
       for (const [index, tx] of order.transactions.entries()) {

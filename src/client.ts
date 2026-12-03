@@ -7,6 +7,7 @@ import type {
   ListMarketsQuery,
   Market,
   MarketList,
+  MarketQuery,
   MarketRef,
   MarketSummary,
   Order,
@@ -14,12 +15,15 @@ import type {
   RegisterRequest,
   RegistrationMessage,
   RegistrationMessageRequest,
+  Results,
+  ResultsQuery,
   SeasonQuery,
   SeasonStandings,
   Trade,
   TradesPage,
   TradesQuery,
   Wallet,
+  WalletQuery,
 } from "./types.js"
 
 export const DEFAULT_BASE_URL = "https://www.vibekast.xyz"
@@ -99,14 +103,14 @@ export function createClient(options: ClientOptions = {}) {
   const client = {
     baseUrl: origin,
 
-    /** Every market, newest first, with settlement results once settled. */
+    /** Every market of one series (weekly unless `series` is set), newest first, with settlement results once settled. */
     async listMarkets(query: ListMarketsQuery = {}): Promise<MarketSummary[]> {
       return (await request<MarketList>("GET", "/markets", { query })).markets
     },
 
-    /** One market with live prices per range. Defaults to this week's market. */
-    getMarket(market: MarketRef = "latest"): Promise<Market> {
-      return request<Market>("GET", marketPath(market))
+    /** One market with live prices per range. Defaults to this week's market; pass `{ series: "daily" }` for today's. */
+    getMarket(market: MarketRef = "latest", query: MarketQuery = {}): Promise<Market> {
+      return request<Market>("GET", marketPath(market), { query })
     },
 
     /** One page of a market's trades, oldest first. Continue with `fromBlock: page.nextFromBlock` while `page.hasMore`. */
@@ -131,9 +135,9 @@ export function createClient(options: ClientOptions = {}) {
       }
     },
 
-    /** Gas and tUSDC balances, positions in this week's market, and next steps. */
-    getWallet(wallet: Address): Promise<Wallet> {
-      return request<Wallet>("GET", `/wallets/${encodeURIComponent(wallet)}`)
+    /** Gas and tUSDC balances, positions in the newest market of a series (weekly by default), and next steps. */
+    getWallet(wallet: Address, query: WalletQuery = {}): Promise<Wallet> {
+      return request<Wallet>("GET", `/wallets/${encodeURIComponent(wallet)}`, { query })
     },
 
     /** Free Base Sepolia ETH for a wallet that has almost none. Once per wallet per 24 hours. */
@@ -141,9 +145,14 @@ export function createClient(options: ClientOptions = {}) {
       return request<FaucetResult>("POST", "/faucet", { body: { wallet } })
     },
 
-    /** Unsigned approve + buy transactions for a forecast. Nothing is sent; sign them from your own wallet. */
+    /** Unsigned approve + buy transactions for a forecast on the newest market of `series` (weekly by default). Nothing is sent; sign them from your own wallet. */
     buildOrder(order: OrderRequest): Promise<Order> {
       return request<Order>("POST", "/orders", { body: order })
+    },
+
+    /** The newest settled daily market with every forecaster ranked by skill. Pass your wallet to get your own entry as `you`. */
+    getResults(query: ResultsQuery = {}): Promise<Results> {
+      return request<Results>("GET", "/results", { query })
     },
 
     /** The exact text to sign before registering an agent. Valid for 10 minutes. */

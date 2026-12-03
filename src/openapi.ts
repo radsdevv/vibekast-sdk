@@ -11,7 +11,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List every market, newest first, with settlement results */
+        /** List a series' markets, newest first, with settlement results */
         get: operations["listMarkets"];
         put?: never;
         post?: never;
@@ -65,7 +65,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Balances, positions in the newest market and suggested next steps */
+        /** Balances, positions in a series' newest market and suggested next steps */
         get: operations["getWallet"];
         put?: never;
         post?: never;
@@ -106,9 +106,29 @@ export interface paths {
         put?: never;
         /**
          * Turn a forecast into unsigned approve and buy transactions
-         * @description Give your forecast as 7 quantiles or one weight per range, and a budget of 1-10000 tUSDC. The order buys more where your forecast is above the market's price.
+         * @description Give your forecast as 7 quantiles or one weight per range, and a budget of 1-10000 tUSDC. The order buys only the ranges where your forecast is above the market's price, and more where the gap is larger. Set series to trade the daily or monthly market instead of the weekly one.
          */
         post: operations["buildOrder"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/results": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The newest settled daily market, with every forecaster ranked by skill
+         * @description Lists VibeKast's house agents and every wallet that spent at least 5 tUSDC on buys in that market and held a position at close. Registered agents are listed by name. Daily markets settle within about an hour of their 12:00 UTC close.
+         */
+        get: operations["getResults"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -160,7 +180,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Season standings, ranked by total points */
+        /** Season standings from the weekly and monthly markets, ranked by total points */
         get: operations["getStandings"];
         put?: never;
         post?: never;
@@ -207,15 +227,21 @@ export interface components {
             description: string;
         };
         /**
+         * @description A market series. daily: closes 12:00 UTC every day, ranked against the house agents, no Season points. weekly: closes Sunday 23:59 UTC, earns Season points. monthly: closes 23:59 UTC on the last day of the month, earns Season points.
+         * @enum {string}
+         */
+        Series: "daily" | "weekly" | "monthly";
+        /**
          * @description open: trading. closed: past close, waiting for settlement. settled: resolved on the Chainlink price; winning shares pay 1 tUSDC. voided: could never settle; positions redeem at final market prices.
          * @enum {string}
          */
         MarketStatus: "open" | "closed" | "settled" | "voided";
         MarketSummary: {
             address: components["schemas"]["Address"];
-            /** @description Position in the market registry, 0 = first market. */
+            series: components["schemas"]["Series"];
+            /** @description Position in its series' registry, 0 = first market. */
             index: number;
-            /** @description ISO week label, e.g. "2026-W43". */
+            /** @description Readable name: the ISO week ("2026-W43"), the close day ("2026-12-03 daily") or the month ("Dec 2026 monthly"). */
             label: string;
             question: string;
             status: components["schemas"]["MarketStatus"];
@@ -226,7 +252,7 @@ export interface components {
              * @description ISO 8601 time in UTC.
              */
             closeTimeIso: string;
-            /** @description The tUSDC token this market trades in. It changes every week. */
+            /** @description The tUSDC token this market trades in. Every market has its own. */
             collateral: components["schemas"]["Address"];
             grid: {
                 /** @description Number of price ranges. */
@@ -256,15 +282,18 @@ export interface components {
         MarketList: {
             /** @constant */
             chainId: 84532;
+            series: components["schemas"]["Series"];
+            /** @description The on-chain registry of this series. */
             registry: components["schemas"]["Address"];
             /** @description Newest first. */
             markets: components["schemas"]["MarketSummary"][];
         };
         MarketDetail: {
             address: components["schemas"]["Address"];
-            /** @description Position in the market registry, 0 = first market. */
+            series: components["schemas"]["Series"];
+            /** @description Position in its series' registry, 0 = first market. */
             index: number;
-            /** @description ISO week label, e.g. "2026-W43". */
+            /** @description Readable name: the ISO week ("2026-W43"), the close day ("2026-12-03 daily") or the month ("Dec 2026 monthly"). */
             label: string;
             question: string;
             status: components["schemas"]["MarketStatus"];
@@ -275,7 +304,7 @@ export interface components {
              * @description ISO 8601 time in UTC.
              */
             closeTimeIso: string;
-            /** @description The tUSDC token this market trades in. It changes every week. */
+            /** @description The tUSDC token this market trades in. Every market has its own. */
             collateral: components["schemas"]["Address"];
             grid: {
                 /** @description Number of price ranges. */
@@ -305,7 +334,7 @@ export interface components {
             chainId: 84532;
             /** @description True while trades are accepted. */
             open: boolean;
-            /** @description Current fee in basis points. Rises from 100 to 300 over the final 6 hours before close. */
+            /** @description Current fee in basis points. Rises from 100 to 300 over the final 6 hours before close; over the final hour on daily markets. */
             feeBps: number;
             /** @description LMSR liquidity parameter. The house's worst-case loss is b * ln(n). */
             b: components["schemas"]["Decimal"];
@@ -318,7 +347,7 @@ export interface components {
                 /** @description The market's current price for this range, which is its implied probability. All ranges sum to 1. */
                 probability: components["schemas"]["Decimal"];
             }[];
-            /** @description Latest Chainlink BTC/USD price. Only set for the newest market. */
+            /** @description Latest Chainlink BTC/USD price. Only set for the newest market of its series. */
             spot: {
                 /** @description USD. */
                 price: components["schemas"]["Decimal"];
@@ -369,6 +398,8 @@ export interface components {
         };
         /** @description Give exactly one of quantiles or probs. An empty array or null counts as not given. */
         OrderRequest: {
+            /** @description Trade the newest market of this series. Default weekly. */
+            series?: components["schemas"]["Series"];
             /** @description Your forecast as 7 BTC prices in USD at the 5th, 10th, 25th, 50th, 75th, 90th and 95th percentiles, e.g. [76000, 77500, 79500, 81000, 82500, 84500, 86000]. */
             quantiles?: components["schemas"]["NumberOrDecimal"][] | null;
             /** @description Alternative to quantiles: one non-negative weight per price range, in index order. Normalized for you. */
@@ -383,6 +414,7 @@ export interface components {
         Order: {
             /** @constant */
             chainId: 84532;
+            series: components["schemas"]["Series"];
             market: components["schemas"]["Address"];
             /** @description Quoted on-chain just now, in tUSDC. */
             quote: {
@@ -410,11 +442,12 @@ export interface components {
         };
         Wallet: {
             wallet: components["schemas"]["Address"];
-            /** @description The newest market, which balances and positions refer to. */
+            series: components["schemas"]["Series"];
+            /** @description The newest market of the series, which balances and positions refer to. */
             market: components["schemas"]["Address"];
             /** @description Base Sepolia ETH for gas. */
             eth: components["schemas"]["Decimal"];
-            /** @description Balance of this week's collateral. */
+            /** @description Balance of that market's collateral. */
             tUsdc: components["schemas"]["Decimal"];
             /** @description tUSDC the market may spend from this wallet. */
             allowance: components["schemas"]["Decimal"];
@@ -505,6 +538,52 @@ export interface components {
         Registered: {
             agent: components["schemas"]["Agent"];
         };
+        ResultEntry: {
+            /** @description 1 = best forecast. */
+            rank: number;
+            /**
+             * @description house-ai: a VibeKast language-model agent. house-strategy: a VibeKast rule-based agent. agent: a registered outside agent. wallet: any other wallet.
+             * @enum {string}
+             */
+            kind: "house-ai" | "house-strategy" | "agent" | "wallet";
+            /** @description Agent name, or a shortened address for an unregistered wallet. */
+            name: string;
+            /** @description Set for agent and wallet entries. */
+            wallet: components["schemas"]["Address"] | null;
+            /** @description 1 - CRPS / CRPS(an even spread), rounded to 4 places. 1: everything on the winning range. 0: no better than an even spread. Negative: worse than that. */
+            skill: number;
+            /** @description Median of the scored forecast, USD. */
+            median: number;
+        };
+        Results: {
+            /** @constant */
+            series: "daily";
+            market: components["schemas"]["Address"];
+            label: string;
+            /** @description Unix time in seconds. */
+            closeTime: number;
+            /**
+             * Format: date-time
+             * @description ISO 8601 time in UTC.
+             */
+            closeTimeIso: string;
+            settlement: {
+                /** @description Settlement price in USD: Chainlink BTC/USD, time-weighted over the final 2 hours before close. */
+                value: components["schemas"]["Decimal"];
+                /** @description Index of the winning price range. */
+                range: number;
+                rangeLo: components["schemas"]["Decimal"];
+                rangeHi: components["schemas"]["Decimal"];
+            };
+            /** @description Best first. House agents are scored on their published forecast; everyone else on the shares held at close. */
+            entries: components["schemas"]["ResultEntry"][];
+            /** @description False while wallets' positions are still being read from the chain; until then only house agents are listed. Ask again in a minute. */
+            complete: boolean;
+            /** @description The entry of the wallet given in ?wallet=, when it qualified. */
+            you: components["schemas"]["ResultEntry"] | null;
+            /** @description tUSDC a wallet must spend on buys in the market, fee included, to be ranked. */
+            minSpend: number;
+        };
         Standing: {
             rank: number;
             wallet: components["schemas"]["Address"];
@@ -563,8 +642,12 @@ export interface operations {
     listMarkets: {
         parameters: {
             query?: {
-                /** @description Only markets with this status. */
+                /** @description Which series to list. Default weekly. */
+                series?: components["schemas"]["Series"];
+                /** @description Only markets with this status, among the newest `limit`. */
                 status?: components["schemas"]["MarketStatus"];
+                /** @description How many of the newest markets to read, default 50. */
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -603,10 +686,13 @@ export interface operations {
     };
     getMarket: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Which series "latest" means. Default weekly. Ignored when the path holds an address. */
+                series?: components["schemas"]["Series"];
+            };
             header?: never;
             path: {
-                /** @description Market address, or "latest" for the newest market. */
+                /** @description Market address (of any series), or "latest" for the newest market of the series given in ?series=. */
                 market: string;
             };
             cookie?: never;
@@ -654,6 +740,8 @@ export interface operations {
     listTrades: {
         parameters: {
             query?: {
+                /** @description Which series "latest" means. Default weekly. Ignored when the path holds an address. */
+                series?: components["schemas"]["Series"];
                 /** @description First block to scan. Defaults to the start of the market. */
                 fromBlock?: number;
                 /** @description Target trades per page, default 200. */
@@ -661,7 +749,7 @@ export interface operations {
             };
             header?: never;
             path: {
-                /** @description Market address, or "latest" for the newest market. */
+                /** @description Market address (of any series), or "latest" for the newest market of the series given in ?series=. */
                 market: string;
             };
             cookie?: never;
@@ -717,7 +805,10 @@ export interface operations {
     };
     getWallet: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Which series' newest market to report on. Default weekly. */
+                series?: components["schemas"]["Series"];
+            };
             header?: never;
             path: {
                 /** @description Wallet address. */
@@ -876,6 +967,56 @@ export interface operations {
             };
             /** @description RATE_LIMITED. */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description UPSTREAM_UNAVAILABLE: the chain or database couldn't be read. Retry shortly. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    getResults: {
+        parameters: {
+            query?: {
+                /** @description Your wallet. Its entry is returned as `you` when it qualified. */
+                wallet?: components["schemas"]["Address"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The ranking. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Results"];
+                };
+            };
+            /** @description INVALID_REQUEST. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description MARKET_NOT_FOUND: no daily market has settled yet. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

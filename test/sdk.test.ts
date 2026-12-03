@@ -4,7 +4,8 @@ import { createPublicClient, createWalletClient, encodeFunctionData, http, parse
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts"
 import { baseSepolia } from "viem/chains"
 import { createClient, formatDecimal, isVibeKastError, parseDecimal, VibeKastError, type Order } from "../src/index.js"
-import { checkOrder, createTrader } from "../src/viem.js"
+import { REGISTRY_ADDRESSES } from "../src/index.js"
+import { checkOrder, createTrader, readCurrentMarket, type ChainReader, type ChainWriter } from "../src/viem.js"
 
 const MARKET = "0xF927336Ca5C16A5Bbd90a9BcC33377f8B23Ecde0"
 const COLLATERAL = "0x1111111111111111111111111111111111111111"
@@ -49,6 +50,30 @@ describe("client", () => {
       calls.map((c) => c.url.pathname + c.url.search),
       ["/api/v2/markets?status=settled", `/api/v2/markets/${MARKET}/trades?fromBlock=10&limit=5`, "/api/v2/season?limit=3&agentsOnly=true"],
     )
+  })
+
+  it("passes the series to every endpoint that takes one", async () => {
+    const { fetch, calls } = mockFetch(() => ({ body: { markets: [], trades: [], hasMore: false, nextFromBlock: null, complete: true } }))
+    const client = createClient({ baseUrl: "https://example.test", fetch })
+    await client.listMarkets({ series: "daily", status: "settled" })
+    await client.getMarket("latest", { series: "daily" })
+    await client.getMarket()
+    await client.getTrades("latest", { series: "monthly", limit: 5 })
+    await client.getWallet(MARKET, { series: "daily" })
+    await client.getResults({ wallet: MARKET })
+    await client.buildOrder({ series: "daily", budget: 5, quantiles: [1, 2, 3, 4, 5, 6, 7] })
+    assert.deepEqual(
+      calls.slice(0, 6).map((c) => c.url.pathname + c.url.search),
+      [
+        "/api/v2/markets?series=daily&status=settled",
+        "/api/v2/markets/latest?series=daily",
+        "/api/v2/markets/latest",
+        "/api/v2/markets/latest/trades?series=monthly&limit=5",
+        `/api/v2/wallets/${MARKET}?series=daily`,
+        `/api/v2/results?wallet=${MARKET}`,
+      ],
+    )
+    assert.equal(JSON.parse(String(calls[6]!.init.body)).series, "daily")
   })
 
   it("sends JSON bodies", async () => {
@@ -117,31 +142,32 @@ describe("createTrader", () => {
   })
 })
 
-describe("checkOrder", () => {
-  const erc20 = parseAbi(["function approve(address spender, uint256 amount) returns (bool)", "function transfer(address to, uint256 amount) returns (bool)"])
-  const market = parseAbi(["function buy(uint256[] shares, uint256 maxCost) returns (uint256)", "function sell(uint256[] shares, uint256 minProceeds) returns (uint256)"])
-  const maxCost = 10_100_000_000_000_000_000n
-  const shares = [0n, 3_000_000_000_000_000_000n, 7_000_000_000_000_000_000n]
+const erc20 = parseAbi(["function approve(address spender, uint256 amount) returns (bool)", "function transfer(address to, uint256 amount) returns (bool)"])
+const market = parseAbi(["function buy(uint256[] shares, uint256 maxCost) returns (uint256)", "function sell(uint256[] shares, uint256 minProceeds) returns (uint256)"])
+const maxCost = 10_100_000_000_000_000_000n
+const shares = [0n, 3_000_000_000_000_000_000n, 7_000_000_000_000_000_000n]
 
-  function order(overrides: Partial<Order> = {}, txs?: Order["transactions"]): Order {
-    return {
-      chainId: 84532,
-      market: MARKET,
-      quote: { cost: "9.9", fee: "0.099", total: "9.999" },
-      maxCost: "10.1",
-      maxCostWad: maxCost.toString(),
-      shares: ["0", "3", "7"],
-      sharesWad: shares.map(String),
-      activeRanges: 2,
-      transactions: txs ?? [
-        { to: COLLATERAL, data: encodeFunctionData({ abi: erc20, functionName: "approve", args: [MARKET, maxCost] }), value: "0", description: "approve" },
-        { to: MARKET, data: encodeFunctionData({ abi: market, functionName: "buy", args: [shares, maxCost] }), value: "0", description: "buy" },
-      ],
-      wallet: null,
-      note: "",
-      ...overrides,
-    }
+function order(overrides: Partial<Order> = {}, txs?: Order["transactions"]): Order {
+  return {
+    chainId: 84532,
+    series: "weekly",
+    market: MARKET,
+    quote: { cost: "9.9", fee: "0.099", total: "9.999" },
+    maxCost: "10.1",
+    maxCostWad: maxCost.toString(),
+    shares: ["0", "3", "7"],
+    sharesWad: shares.map(String),
+    activeRanges: 2,
+    transactions: txs ?? [
+      { to: COLLATERAL, data: encodeFunctionData({ abi: erc20, functionName: "approve", args: [MARKET, maxCost] }), value: "0", description: "approve" },
+      { to: MARKET, data: encodeFunctionData({ abi: market, functionName: "buy", args: [shares, maxCost] }), value: "0", description: "buy" },
+    ],
+    wallet: null,
+    note: "",
+    ...overrides,
   }
+}
+describe("checkOrder", () => {
   const expected = { budget: 10, market: MARKET, collateral: COLLATERAL } as const
   const rejects = (o: Order, e: Parameters<typeof checkOrder>[1] = expected) =>
     assert.throws(() => checkOrder(o, e), (err) => err instanceof VibeKastError && err.code === "ORDER_REJECTED")
@@ -185,5 +211,100 @@ describe("checkOrder", () => {
     const approve = order().transactions[0]!
     rejects(order({}, [approve, { to: MARKET, data: encodeFunctionData({ abi: market, functionName: "buy", args: [[0n, 3n, 7n], maxCost] }), value: "0", description: "" }]))
     rejects(order({}, [approve, { to: MARKET, data: encodeFunctionData({ abi: market, functionName: "buy", args: [shares, maxCost + 1n] }), value: "0", description: "" }]))
+  })
+})
+
+describe("series", () => {
+  const account = privateKeyToAccount(generatePrivateKey())
+
+  function fakeChain({ open = true } = {}) {
+    const registries: string[] = []
+    const publicClient = {
+      async readContract({ address, functionName }: { address: string; functionName: string }) {
+        if (functionName === "latest") {
+          registries.push(address)
+          return MARKET
+        }
+        if (functionName === "collateral") return COLLATERAL
+        if (functionName === "isOpen") return open
+        throw new Error(`unexpected read ${functionName}`)
+      },
+      getChainId: async () => 84532,
+      getBalance: async () => 0n,
+      estimateGas: async () => 0n,
+      waitForTransactionReceipt: async () => ({ status: "success" as const }),
+    } as unknown as ChainReader
+    const walletClient = {
+      account,
+      getChainId: async () => 84532,
+      sendTransaction: async () => {
+        throw new Error("a dry run must not send")
+      },
+      signMessage: async () => "0x",
+    } as unknown as ChainWriter
+    return { publicClient, walletClient, registries }
+  }
+
+  it("reads each series from its own registry", async () => {
+    const { publicClient, registries } = fakeChain()
+    assert.deepEqual(await readCurrentMarket(publicClient), { market: MARKET, collateral: COLLATERAL, open: true })
+    await readCurrentMarket(publicClient, "daily")
+    await readCurrentMarket(publicClient, "monthly")
+    assert.deepEqual(registries, [REGISTRY_ADDRESSES.weekly, REGISTRY_ADDRESSES.daily, REGISTRY_ADDRESSES.monthly])
+    assert.equal(new Set(Object.values(REGISTRY_ADDRESSES)).size, 3)
+  })
+
+  it("forecasts on the weekly market unless told otherwise", async () => {
+    const chain = fakeChain()
+    const { fetch, calls } = mockFetch(() => ({ body: order() }))
+    const trader = createTrader({ ...chain, client: createClient({ fetch }) })
+    const result = await trader.forecast({ quantiles: [1, 2, 3, 4, 5, 6, 7], budget: 10, dryRun: true })
+    assert.deepEqual(result.hashes, [])
+    assert.equal(JSON.parse(String(calls[0]!.init.body)).series, "weekly")
+    assert.deepEqual(chain.registries, [REGISTRY_ADDRESSES.weekly])
+  })
+
+  it("forecasts on the daily market per call or per trader", async () => {
+    for (const how of ["call", "trader"] as const) {
+      const chain = fakeChain()
+      const { fetch, calls } = mockFetch(() => ({ body: order({ series: "daily" }) }))
+      const trader = createTrader({ ...chain, client: createClient({ fetch }), series: how === "trader" ? "daily" : undefined })
+      await trader.forecast({ quantiles: [1, 2, 3, 4, 5, 6, 7], budget: 10, dryRun: true, series: how === "call" ? "daily" : undefined })
+      assert.equal(JSON.parse(String(calls[0]!.init.body)).series, "daily", how)
+      assert.deepEqual(chain.registries, [REGISTRY_ADDRESSES.daily], how)
+    }
+  })
+
+  it("refuses an order built for another series", async () => {
+    const chain = fakeChain()
+    const { fetch } = mockFetch(() => ({ body: order({ series: "weekly" }) }))
+    const trader = createTrader({ ...chain, client: createClient({ fetch }) })
+    await assert.rejects(trader.forecast({ quantiles: [1, 2, 3, 4, 5, 6, 7], budget: 10, dryRun: true, series: "daily" }), (err) =>
+      isVibeKastError(err, "ORDER_REJECTED"),
+    )
+  })
+
+  it("names the series when its market is closed", async () => {
+    const chain = fakeChain({ open: false })
+    const { fetch } = mockFetch(() => ({ body: order({ series: "daily" }) }))
+    const trader = createTrader({ ...chain, client: createClient({ fetch }), series: "daily" })
+    await assert.rejects(trader.forecast({ quantiles: [1, 2, 3, 4, 5, 6, 7], budget: 10, dryRun: true }), (err) => {
+      assert.ok(isVibeKastError(err, "MARKET_CLOSED"))
+      assert.match(err.message, /Today's market/)
+      return true
+    })
+  })
+
+  it("asks for the wallet and its results in the trader's series", async () => {
+    const chain = fakeChain()
+    const { fetch, calls } = mockFetch(() => ({ body: {} }))
+    const trader = createTrader({ ...chain, client: createClient({ baseUrl: "https://example.test", fetch }), series: "daily" })
+    await trader.getWallet()
+    await trader.getWallet({ series: "weekly" })
+    await trader.getResults()
+    assert.deepEqual(
+      calls.map((c) => c.url.pathname + c.url.search),
+      [`/api/v2/wallets/${account.address}?series=daily`, `/api/v2/wallets/${account.address}?series=weekly`, `/api/v2/results?wallet=${account.address}`],
+    )
   })
 })
