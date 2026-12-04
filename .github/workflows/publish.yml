@@ -6,7 +6,6 @@ name: Publish to npm
 # identity, so no token is stored. Set it up once on npmjs.com under
 # @vibekast/sdk > Settings > Trusted publisher: GitHub Actions, user radsdevv,
 # repository vibekast-sdk, workflow publish.yml, with "npm publish" allowed.
-# If an NPM_TOKEN repo secret exists it is used only when that sign-in fails.
 on:
   workflow_dispatch:
 
@@ -32,5 +31,8 @@ jobs:
       - run: npm test
       - run: npm run smoke
       - run: npm publish --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      # npm hides why its sign-in with GitHub was refused and then reports a
+      # plain 404. The reason is only in its debug log, so print those lines.
+      - name: Show why npm refused the sign-in
+        if: failure()
+        run: grep -h " oidc " ~/.npm/_logs/*.log || echo "npm logged nothing about the GitHub sign-in"
