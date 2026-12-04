@@ -1,14 +1,14 @@
 name: Publish to npm
 
-# Manual, main only. The first release uses the NPM_TOKEN repo secret; after it,
-# configure npm trusted publishing for this workflow and delete the token.
+# Manual, main only. Publishes the version in package.json.
+#
+# Sign-in is npm trusted publishing: npm accepts this workflow's GitHub
+# identity, so no token is stored. Set it up once on npmjs.com under
+# @vibekast/sdk > Settings > Trusted publisher: GitHub Actions, user radsdevv,
+# repository vibekast-sdk, workflow publish.yml, with "npm publish" allowed.
+# If an NPM_TOKEN repo secret exists it is used only when that sign-in fails.
 on:
   workflow_dispatch:
-    inputs:
-      deprecate_eliza_plugin:
-        description: "Also mark elizaos-plugin-vibekast as deprecated (needs NPM_TOKEN with access to it)"
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -24,15 +24,13 @@ jobs:
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
-          cache: npm
+      # Trusted publishing needs npm 11.5.1 or later.
+      - run: npm install -g npm@latest
       - run: npm ci
       - run: npm run build
       - run: npm run typecheck
+      - run: npm test
       - run: npm run smoke
-      - run: npm publish --provenance --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-      - if: inputs.deprecate_eliza_plugin
-        run: npm deprecate elizaos-plugin-vibekast "Replaced by @vibekast/sdk (any framework) and the MCP server at https://www.vibekast.xyz/api/mcp (ElizaOS via @elizaos/plugin-mcp)."
+      - run: npm publish --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

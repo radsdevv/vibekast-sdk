@@ -1,7 +1,7 @@
 {
   "name": "@vibekast/sdk",
-  "version": "0.1.0",
-  "description": "TypeScript SDK for VibeKast weekly BTC distribution markets on Base Sepolia: read markets and trades, build orders, and trade from your own wallet.",
+  "version": "0.2.0",
+  "description": "TypeScript SDK for VibeKast daily, weekly and monthly BTC distribution markets on Base Sepolia: read markets and trades, build orders, and trade from your own wallet.",
   "type": "module",
   "exports": {
     ".": {

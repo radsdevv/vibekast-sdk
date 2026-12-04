@@ -32,6 +32,24 @@ if (market.open && onchain.open) {
   console.log("skip order check: market is closed")
 }
 
+const [daily, dailyOnchain] = await Promise.all([client.getMarket("latest", { series: "daily" }), readCurrentMarket(publicClient, "daily")])
+check(daily.series === "daily" && daily.address.toLowerCase() === dailyOnchain.market.toLowerCase(), `API latest daily market ${daily.label} matches the daily registry`)
+check(daily.collateral.toLowerCase() === dailyOnchain.collateral.toLowerCase() && daily.collateral !== market.collateral, "the daily market has its own collateral token")
+if (daily.open && dailyOnchain.open) {
+  const mid = Number(daily.spot?.price ?? 80_000)
+  const quantiles = [-0.03, -0.02, -0.008, 0, 0.008, 0.02, 0.03].map((d) => Math.round(mid * (1 + d)))
+  const order = await client.buildOrder({ series: "daily", quantiles, budget: 5 })
+  checkOrder(order, { budget: 5, market: dailyOnchain.market, collateral: dailyOnchain.collateral, series: "daily" })
+  check(true, `daily order passes checkOrder: ${order.quote.total} tUSDC over ${order.activeRanges} ranges`)
+} else {
+  console.log("skip daily order check: today's market is closed")
+}
+const monthly = await readCurrentMarket(publicClient, "monthly")
+check((await client.getMarket("latest", { series: "monthly" })).address.toLowerCase() === monthly.market.toLowerCase(), "API latest monthly market matches the monthly registry")
+
+const results = await client.getResults()
+check(results.series === "daily" && results.entries.every((e, i, all) => i === 0 || e.skill <= all[i - 1]!.skill), `daily results for ${results.label}: ${results.entries.length} entries, best first`)
+
 const season = await client.getSeason({ limit: 3 })
 check(Array.isArray(season.rows), `season ${season.season.name} (${season.status}): ${season.rows.length} rows, ${season.ranked} ranked`)
 console.log("smoke passed")
